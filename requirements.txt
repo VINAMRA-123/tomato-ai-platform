@@ -1,0 +1,36 @@
+# Tomato AI Platform - Dependencies
+
+# API Framework
+fastapi
+uvicorn[standard]
+
+# HTTP Client - LLM Provider Adapters
+httpx
+
+# Configuration and Validation
+pydantic
+pydantic-settings
+python-dotenv
+
+# JSON-schema validation of structured outputs (guardrails/schema.py)
+jsonschema
+
+# Semantic cache: vector math and the local embedding model (services/embedder.py)
+numpy
+fastembed
+
+# Redis-compatible Cache (Memurai)
+redis
+
+# PostgreSQL
+asyncpg
+sqlalchemy[asyncio]
+alembic
+
+# Testing
+pytest
+pytest-asyncio
+pytest-cov
+
+# Used only by scripts/smoke_live.py (proves OpenAI-SDK compatibility)
+openai
