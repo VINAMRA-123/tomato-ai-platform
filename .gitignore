@@ -7,7 +7,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Environment and secrets
+# Secrets
 .env
 .env.*
 !.env.example
@@ -16,7 +16,7 @@ __pycache__/
 .vscode/
 .idea/
 
-# Logs and temporary files
+# Logs
 *.log
 *.tmp
 

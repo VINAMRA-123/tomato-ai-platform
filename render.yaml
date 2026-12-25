@@ -1,0 +1,57 @@
+# Render Blueprint: one free web service + one free Key Value (Redis-compatible) instance.
+# Secrets are NOT in this file: Render asks for the three `sync: false` values in its dashboard.
+services:
+  - type: web
+    name: tomato-ai-platform
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      # --- secrets: typed into the Render dashboard, never committed ---
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DASHBOARD_TOKEN
+        sync: false
+      # --- Redis (Render Key Value, private network) ---
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-kv
+          property: connectionString
+      # --- behaviour ---
+      - key: TOMATO_EVAL_HOOKS   # required by the competition's automated tests
+        value: "1"
+      - key: ENABLE_MOCK_PROVIDER
+        value: "0"
+      - key: EVAL_TEAM_DEFAULT_RPM
+        value: "30"
+      - key: EVAL_TEAM_DEFAULT_BUDGET_INR
+        value: "10"
+      - key: EVAL_TEAM_MAX_RPM
+        value: "300"
+      - key: EVAL_TEAM_MAX_BUDGET_INR
+        value: "100"
+      - key: EMBEDDER            # 512 MB RAM and 0.1 CPU cannot comfortably run the ONNX model
+        value: hash
+      - key: TRACE_STREAM_MAXLEN # the free Key Value instance is small
+        value: "5000"
+      - key: CACHE_MAX_ENTRIES_PER_TEAM
+        value: "200"
+
+  - type: keyvalue
+    name: tomato-kv
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []   # internal connections only

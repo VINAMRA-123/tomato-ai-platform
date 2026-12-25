@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato AI Platform - Dashboard</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#262a34; --text:#e7e9ee; --mute:#8a90a0; --ok:#4cc38a; --bad:#ef5b5b; --acc:#ff6b4a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:16px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; } h1 span { color:var(--acc); }
+  select, button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  main { padding:24px; max-width:1200px; margin:0 auto; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:24px; }
+  .tile, .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .tile .k { color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .tile .v { font-size:26px; font-weight:600; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .tile .s { color:var(--mute); font-size:12px; }
+  .panel { margin-bottom:20px; overflow-x:auto; } .panel h2 { font-size:14px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; } th { color:var(--mute); font-weight:500; font-size:12px; }
+  .bad { color:var(--bad); } .ok { color:var(--ok); }
+  svg { width:100%; height:90px; display:block; } .muted { color:var(--mute); }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>Tomato</span> AI Platform</h1>
+  <label class="muted">Window
+    <select id="win"><option value="15">15 min</option><option value="60" selected>1 hour</option><option value="1440">24 hours</option></select>
+  </label>
+  <span id="status" class="muted">loading...</span>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+  <div class="panel"><h2>Requests per minute (bars) and errors (red)</h2><svg id="chart" viewBox="0 0 600 90" preserveAspectRatio="none"></svg></div>
+  <div class="panel"><h2>By team</h2><table id="teams"></table></div>
+  <div class="panel"><h2>By provider</h2><table id="providers"></table></div>
+  <div class="panel"><h2>Errors by code</h2><table id="errors"></table></div>
+  <div class="panel"><h2>Latest requests</h2><table id="recent"></table></div>
+</main>
+<script>
+const token = new URLSearchParams(location.search).get("token");
+const q = token ? "&token=" + encodeURIComponent(token) : "";
+const $ = id => document.getElementById(id);
+const ms = v => v == null ? "-" : Math.round(v) + " ms";
+const pct = v => v == null ? "-" : (v * 100).toFixed(1) + "%";
+const inr = v => "\u20B9" + Number(v || 0).toFixed(4);
+const esc = s => String(s ?? "-").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function table(el, head, rows) {
+  el.innerHTML = "<tr>" + head.map(h => "<th>" + h + "</th>").join("") + "</tr>" +
+    (rows.length ? rows.map(r => "<tr>" + r.map(c => "<td>" + c + "</td>").join("") + "</tr>").join("")
+                 : '<tr><td class="muted" colspan="' + head.length + '">no data yet</td></tr>');
+}
+function tiles(o, w) {
+  const t = [
+    ["Requests", o.requests, "last " + w + " min"],
+    ["Error rate", pct(o.error_rate), o.errors + " errors"],
+    ["Latency p50", ms(o.p50), "served requests"],
+    ["Latency p95", ms(o.p95), "p99 " + ms(o.p99)],
+    ["Gateway overhead p95", ms(o.overhead_p95), "excl. provider time"],
+    ["Spend", inr(o.spend_inr), o.tokens + " tokens"],
+    ["Cache hit rate", pct(o.cache_hit_rate), o.cache_hits + " of " + o.cacheable + " cacheable"],
+  ];
+  $("tiles").innerHTML = t.map(([k, v, s]) => '<div class="tile"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + "</div></div>").join("");
+}
+function chart(series) {
+  const svg = $("chart"); if (!series.length) { svg.innerHTML = ""; return; }
+  const max = Math.max(...series.map(s => s.requests), 1), w = 600 / series.length;
+  svg.innerHTML = series.map((s, i) => {
+    const h = 86 * s.requests / max, e = 86 * s.errors / max;
+    return '<rect x="' + (i * w + 1) + '" y="' + (88 - h) + '" width="' + Math.max(w - 2, 1) + '" height="' + h + '" fill="#ff6b4a" opacity=".85"><title>' + s.minute + ": " + s.requests + " req, " + s.errors + " err</title></rect>" +
+           (e ? '<rect x="' + (i * w + 1) + '" y="' + (88 - e) + '" width="' + Math.max(w - 2, 1) + '" height="' + e + '" fill="#ef5b5b"/>' : "");
+  }).join("");
+}
+async function load() {
+  const w = $("win").value;
+  try {
+    const [s, r] = await Promise.all([
+      fetch("/api/dashboard/summary?window_minutes=" + w + q).then(x => x.ok ? x.json() : Promise.reject(x.status)),
+      fetch("/api/dashboard/recent?limit=15" + q).then(x => x.json()),
+    ]);
+    tiles(s.overall, w); chart(s.series);
+    table($("teams"), ["Team", "Requests", "Error rate", "p50", "p95", "Tokens", "Spend", "Cache hits"],
+      s.teams.map(t => [esc(t.team), t.requests, pct(t.error_rate), ms(t.p50), ms(t.p95), t.tokens, inr(t.spend_inr), pct(t.cache_hit_rate)]));
+    table($("providers"), ["Provider", "Requests", "Error rate", "p50", "p95", "Spend"],
+      s.providers.map(p => [esc(p.provider), p.requests, pct(p.error_rate), ms(p.p50), ms(p.p95), inr(p.spend_inr)]));
+    table($("errors"), ["Error", "Count"], s.errors.map(e => [esc(e.error), e.count]));
+    table($("recent"), ["Time", "Status", "Provider", "Model", "Latency", "Overhead", "Cache", "Tries"],
+      r.requests.map(x => [x.time, '<span class="' + (x.status < 400 ? "ok" : "bad") + '">' + x.status + (x.error_code ? " " + esc(x.error_code) : "") + "</span>",
+        esc(x.provider), esc(x.model), ms(x.latency_ms), x.overhead_ms == null ? "-" : x.overhead_ms.toFixed(1) + " ms", esc(x.cache), x.attempts]));
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) { $("status").textContent = "error: " + e; }
+}
+$("win").onchange = load; load(); setInterval(load, 5000);
+</script>
+</body>
+</html>
