@@ -26,5 +26,15 @@ async def drain() -> None:
 
     Tasks may spawn further tasks (stream settlement spawns the ledger write), so keep
     waiting until none are left instead of waiting on a single snapshot."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks), return_exceptions=True)
+    loop = asyncio.get_running_loop()
+    while True:
+        for t in list(_tasks):
+            # Finished tasks are normally removed by their done-callback. If that callback
+            # never ran (its loop was closed first), the task would stay forever and make
+            # this wait spin; tasks of another closed loop can never finish. Drop both.
+            if t.done() or (t.get_loop() is not loop and t.get_loop().is_closed()):
+                _tasks.discard(t)
+        pending = [t for t in _tasks if t.get_loop() is loop]
+        if not pending:
+            return
+        await asyncio.gather(*pending, return_exceptions=True)

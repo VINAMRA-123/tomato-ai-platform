@@ -44,5 +44,5 @@ def build_registry(settings: Settings) -> ProviderRegistry:
         ),
     }
     if settings.enable_mock_provider:
-        providers["mock"] = MockProvider()
+        providers["mock"] = MockProvider(settings.mock_latency_ms)
     return ProviderRegistry(providers=providers, catalog=build_catalog(settings), client=client)

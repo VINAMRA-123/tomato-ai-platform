@@ -11,6 +11,7 @@ Behaviour is driven by the last user message:
   * otherwise                                         -> echoes "mock reply: <text>"
 """
 
+import asyncio
 import json
 import re
 import time
@@ -35,6 +36,9 @@ def _tokens(text: str) -> int:
 class MockProvider(Provider):
     name = "mock"
     hidden = True
+
+    def __init__(self, latency_ms: float = 0.0) -> None:
+        self.latency_ms = latency_ms  # simulated provider think-time, for load tests
 
     def _plan(self, payload: dict) -> tuple[str | None, dict | None]:
         text = _last_user_text(payload)
@@ -65,6 +69,8 @@ class MockProvider(Provider):
 
     async def complete(self, payload: dict) -> dict:
         text, call = self._plan(payload)
+        if self.latency_ms:
+            await asyncio.sleep(self.latency_ms / 1000)
         message = {"role": "assistant", "content": text}
         if call:
             message["tool_calls"] = [call]
@@ -85,6 +91,8 @@ class MockProvider(Provider):
 
     async def stream(self, payload: dict) -> AsyncIterator[dict]:
         text, call = self._plan(payload)
+        if self.latency_ms:
+            await asyncio.sleep(self.latency_ms / 1000)
         base = {
             "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
             "object": "chat.completion.chunk",

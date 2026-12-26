@@ -245,3 +245,40 @@ def test_chaos_failure_is_not_retryable():
 
     assert ChaosFailure("groq", "x").retry_same is False and ChaosFailure("groq", "x").outcome() == "chaos"
     assert ProviderUnavailable("groq", "x").retry_same is True
+
+
+async def test_mock_latency_setting_delays_the_provider():
+    import time
+
+    from app.providers.mock import MockProvider
+
+    body = {"model": "mock/echo", "messages": [{"role": "user", "content": "hi"}]}
+    t = time.perf_counter()
+    await MockProvider(0).complete(body)
+    fast = time.perf_counter() - t
+    t = time.perf_counter()
+    await MockProvider(150).complete(body)
+    assert time.perf_counter() - t >= 0.14 > fast
+
+
+async def test_drain_ignores_tasks_left_over_from_a_closed_event_loop():
+    """A previous test's loop can die with a task pending; drain() must not wait on it forever."""
+    import asyncio
+    import threading
+
+    from app.core import background
+
+    holder = {}
+
+    def abandon():  # a separate thread so we may run a second event loop
+        loop = asyncio.new_event_loop()
+        holder["task"] = loop.create_task(asyncio.sleep(3600))
+        loop.run_until_complete(asyncio.sleep(0))
+        loop.close()  # closed with the task still pending
+
+    t = threading.Thread(target=abandon)
+    t.start()
+    t.join()
+    background._tasks.add(holder["task"])
+    await asyncio.wait_for(background.drain(), timeout=2)
+    assert holder["task"] not in background._tasks

@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     eval_team_max_rpm: int | None = None
     eval_team_max_budget_inr: float | None = None
     enable_mock_provider: bool = False
+    mock_latency_ms: float = 0.0  # simulated provider latency (load tests only)
 
 
 @lru_cache
