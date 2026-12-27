@@ -16,13 +16,13 @@ budgets, guardrails, a semantic cache, traces and a prompt registry, running on 
 | Routing | Policies `cheapest`, `fastest`, `best_quality`; `model: "auto"` or any unknown name routes by the team's policy; a known name pins the first choice |
 | Resilience | Fallback on 429 / 5xx / timeout, jittered backoff retries, per-provider circuit breaker in Redis (Lua), mid-stream failure ends the stream with an error event instead of switching providers |
 | Chaos | `X-Tomato-Chaos: fail-provider=<name>` fails that provider for the request; the request still succeeds through the other one |
-| Limits | Per-key RPM (sliding window), token and ₹ budgets (atomic reserve, then settle with real usage), clear 429s with `Retry-After` / `budget_kind` |
+| Limits | Per-key RPM (sliding window), token and ₹ budgets (atomic reserve, then settle with real usage), clear 429s with `Retry-After` / `budget_kind`. A team WITH a limit gets a 503 `budget_unavailable` (not a free pass) if Redis or the ledger read it needs is down; unlimited teams never touch it |
 | Guardrails | PII redaction (phone, email, Aadhaar, PAN, Devanagari digits) on input and streamed output; per-team blocked topics; JSON-schema validation with one repair retry |
 | Cache | Exact + semantic cache, isolated per team and per scope (prompt version, system message, earlier turns, model, temperature, max_tokens, format); requests with tools skip it |
-| Traces | Request path only enqueues; a worker moves Redis stream entries into Postgres; `/dashboard` shows p50/p95, error rate, spend by team, cache hit rate, and a narrow in-handler overhead figure (see Numbers) |
+| Traces | Request path only enqueues; a worker moves Redis stream entries into Postgres and acknowledges an entry only once its row is stored or it is dead-lettered (failed inserts retry, bad payloads go to `tomato:traces:dead`, crashed workers' entries are reclaimed); `GET /health/traces` shows the counters; `/dashboard` shows p50/p95, error rate, spend by team, cache hit rate, and a narrow in-handler overhead figure (see Numbers) |
 | Prompts | Immutable versions, promote/rollback without a deploy, audit trail, strict `{{var}}` rendering, `"tomato": {"prompt": "name"}` in chat requests |
 | Evals | Prompt version x model matrix on a 25-item labelled ticket set (includes Hindi/Hinglish); results in Postgres |
-| Agent | Refund agent: tool loop through the gateway, policy enforced in code (not by the model), idempotent refunds, human escalation above ₹5000 |
+| Agent | Refund agent at `POST /agent/refund` (same handler as `/v1/agents/refund`; send `ticket` or `message`): tool loop through the gateway, policy enforced in code (not by the model): delivered within 7 days, not already refunded, refundable category; refunds up to ₹2,000 are automatic, above that a human is asked; idempotent |
 
 Competition hooks (only when `TOMATO_EVAL_HOOKS=1`): `POST /api/eval/team` and `GET /api/eval/providers`.
 
@@ -137,6 +137,10 @@ deployment, teams made through it get a default of 30 RPM and ₹10, and explici
 (`EVAL_TEAM_*` env vars). Budgets use list prices, so ₹10 is a small amount of real provider quota.
 
 ## Honest limitations
+
+- The refund category rule is an assumption: `gift_card` and `digital_goods` are never refundable (list in `app/agent/orders.py`). The approved design only says "within category rules".
+- The budget counter rebuild remembers in-flight reservations per process, so it is exact for one gateway process only.
+- Trace delivery: the gateway-to-Redis hop is at-most-once (a trace is dropped and counted if Redis is down or too many emits are in flight); Redis-to-Postgres is at-least-once with idempotent inserts.
 
 - One process, one region. Rate, budget and breaker state is in Redis so replicas are possible, but the semantic-cache index is per process, and none of this is tested beyond one instance.
 - Free Render Key Value is in-memory: a restart loses rate windows, the trace backlog and the hot cache index. Budgets rebuild from the Postgres ledger.

@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app.core.database import check_database
@@ -88,3 +88,13 @@ async def redis_features():
     await redis.delete("tomato:probe:lua")
     all_ok = all(v["ok"] for v in out.values())
     return JSONResponse(status_code=200 if all_ok else 503, content={"all_ok": all_ok, **out})
+
+
+@router.get("/health/traces")
+async def trace_health(request: Request):
+    """Trace pipeline counters: what was written, what is retrying, what was dead-lettered,
+    how many entries wait in Redis, and how many traces the producer dropped."""
+    return {
+        **await request.app.state.trace_worker.stats(),
+        "producer_dropped": request.app.state.tracer.dropped,
+    }

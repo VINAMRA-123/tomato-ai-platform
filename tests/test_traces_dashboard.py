@@ -178,7 +178,7 @@ async def test_summary_reflects_live_traffic_per_team_and_cache_rate(client):
     ok = next(t for t in by_team.values() if t["requests"] == 3)
     assert ok["error_rate"] == 0 and ok["spend_inr"] > 0 and ok["p95"] is not None
     assert body["overall"]["overhead_p95"] is not None
-    assert body["series"] and body["series"][0]["requests"] == 4
+    assert sum(point["requests"] for point in body["series"]) == 4
 
 
 async def test_cache_hit_rate_appears_on_the_dashboard(monkeypatch):

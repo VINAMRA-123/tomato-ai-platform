@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.routes.agents import contract_router as agent_contract_router
 from app.api.routes.agents import router as agents_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.dashboard import router as dashboard_router
@@ -93,3 +94,4 @@ app.include_router(dashboard_router)
 app.include_router(prompts_router)
 app.include_router(evals_router)
 app.include_router(agents_router)
+app.include_router(agent_contract_router)

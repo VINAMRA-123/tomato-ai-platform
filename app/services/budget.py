@@ -27,11 +27,23 @@ Durable truth is the Postgres `usage_ledger`; Redis counters are a fast cache of
 If a counter is missing (Redis flushed, TTL expired, first request) it is rebuilt from
 the ledger before the check. Requests in flight at that moment are not in the ledger
 yet, so a rebuild can briefly under-count them: the one place the guarantee is soft.
-If Redis is down the budget fails OPEN (logged), like the rate limiter.
+If Redis (or the ledger read needed to rebuild a counter) is unavailable, a team that HAS a
+limit gets a controlled 503 `budget_unavailable`: letting the request through would spend
+money the budget may not cover, and the spend would never be counted. Teams without any limit
+are unaffected (they never touch Redis here).
+
+Rebuilding a counter must not forget requests that already hold a reservation. Those are not
+in the ledger yet, so each process remembers its own in-flight reservations and adds them to
+the rebuilt counter. A reservation is forgotten only AFTER its ledger row is written, so a
+rebuild can briefly count one request twice (conservative) but never zero times. This relies on
+one gateway process; with several, each process would only know its own reservations.
 """
 
+import asyncio
 import logging
 import math
+import time
+import uuid
 from dataclasses import dataclass, field
 
 from sqlalchemy import text
@@ -46,6 +58,7 @@ from app.services.auth import AuthContext
 logger = logging.getLogger("tomato.budget")
 
 MICRO = 1_000_000
+INFLIGHT_MAX_AGE_S = 600.0  # a reservation older than this was abandoned (provider timeouts are far shorter)
 
 # KEYS: 1 inr counter, 2 token counter. ARGV: 1 inr limit (-1 = none), 2 token limit (-1),
 # 3 est inr, 4 est tokens, 5 ttl ms.
@@ -97,6 +110,7 @@ class Reservation:
     inr_micro: int = 0
     tokens: int = 0
     tracked: bool = False  # True when counters were actually incremented
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)  # identifies it in the in-flight registry
 
 
 @dataclass
@@ -113,6 +127,9 @@ class BudgetManager:
         self.ttl_ms = counter_ttl_s * 1000
         self._scripts: dict[str, object] = {}
         self._client = None
+        self._seed_locks: dict[str, asyncio.Lock] = {}
+        # team_id -> {reservation token -> (inr_micro, tokens, monotonic start)}
+        self._inflight: dict[str, dict[str, tuple[int, int, float]]] = {}
 
     # ------------------------------------------------------------------ redis
     def _script(self, name: str, source: str):
@@ -128,23 +145,56 @@ class BudgetManager:
     def keys(team_id: str) -> list[str]:
         return [f"tomato:budget:{team_id}:inr", f"tomato:budget:{team_id}:tokens"]
 
+    def _inflight_totals(self, team_id: str) -> tuple[int, int]:
+        cutoff = time.monotonic() - INFLIGHT_MAX_AGE_S
+        entries = self._inflight.get(team_id, {})
+        for token in [t for t, (_, _, started) in entries.items() if started < cutoff]:
+            del entries[token]  # abandoned: never settled (should not happen; bounded just in case)
+        return sum(e[0] for e in entries.values()), sum(e[1] for e in entries.values())
+
     async def _seed(self, team_id: str) -> None:
-        """Rebuild the counters from the ledger. SET NX: if another request seeded
-        first, its value (identical) wins."""
-        async with get_database_engine().connect() as conn:
-            row = (
-                await conn.execute(
-                    text(
-                        "select coalesce(sum(cost_micro_inr),0), coalesce(sum(total_tokens),0) "
-                        "from usage_ledger where team_id = cast(:t as uuid) and status = 'settled'"
-                    ),
-                    {"t": team_id},
-                )
-            ).one()
-        inr_key, tok_key = self.keys(team_id)
-        client = get_redis_client()
-        await client.set(inr_key, int(row[0]), nx=True, px=self.ttl_ms)
-        await client.set(tok_key, int(row[1]), nx=True, px=self.ttl_ms)
+        """Rebuild the counters = settled ledger spend + this process's in-flight reservations.
+
+        Serialised per team so concurrent first requests seed once; SET NX keeps whichever
+        value landed first if another process seeded at the same time. Any failure raises
+        (the caller turns it into a 503): a half-seeded counter must never be trusted."""
+        lock = self._seed_locks.setdefault(team_id, asyncio.Lock())
+        async with lock:
+            client = get_redis_client()
+            inr_key, tok_key = self.keys(team_id)
+            if await client.exists(inr_key, tok_key) == 2:
+                return  # a concurrent request seeded while we waited for the lock
+            async with get_database_engine().connect() as conn:
+                row = (
+                    await conn.execute(
+                        text(
+                            "select coalesce(sum(cost_micro_inr),0), coalesce(sum(total_tokens),0) "
+                            "from usage_ledger where team_id = cast(:t as uuid) and status = 'settled'"
+                        ),
+                        {"t": team_id},
+                    )
+                ).one()
+            held_inr, held_tok = self._inflight_totals(team_id)
+            await client.set(inr_key, int(row[0]) + held_inr, nx=True, px=self.ttl_ms)
+            await client.set(tok_key, int(row[1]) + held_tok, nx=True, px=self.ttl_ms)
+
+    def forget(self, res: "Reservation") -> None:
+        """The reservation is fully settled (ledger row written): stop counting it as in flight."""
+        entries = self._inflight.get(res.team_id)
+        if entries is not None:
+            entries.pop(res.token, None)
+            if not entries:
+                del self._inflight[res.team_id]
+
+    @staticmethod
+    def _unavailable() -> GatewayError:
+        return GatewayError(
+            503,
+            "budget_unavailable",
+            "Budget enforcement is temporarily unavailable, so this request was not run. Please retry shortly.",
+            "api_error",
+            headers={"Retry-After": "5"},
+        )
 
     # -------------------------------------------------------------- operations
     async def reserve(self, auth: AuthContext, est_inr_micro: int, est_tokens: int) -> Reservation:
@@ -159,17 +209,20 @@ class BudgetManager:
                     args=[limit_inr, limit_tok, est_inr_micro, est_tokens, self.ttl_ms],
                 )
                 if result[0] == "ok":
-                    return Reservation(auth.team_id, est_inr_micro, est_tokens, tracked=True)
+                    res = Reservation(auth.team_id, est_inr_micro, est_tokens, tracked=True)
+                    self._inflight.setdefault(auth.team_id, {})[res.token] = (est_inr_micro, est_tokens, time.monotonic())
+                    return res
                 if result[0] == "rejected":
                     raise self._exceeded(result[1], limit_inr, limit_tok)
                 await self._seed(auth.team_id)
         except GatewayError:
             raise
-        except Exception:
-            logger.warning("budget store unavailable; failing open", exc_info=True)
-            return Reservation(auth.team_id)
-        logger.warning("could not seed budget counters; failing open")
-        return Reservation(auth.team_id)
+        except Exception as exc:
+            # A team with a limit must never run untracked. Unlimited teams returned above.
+            logger.error("budget store unavailable; refusing the request (503)", exc_info=True)
+            raise self._unavailable() from exc
+        logger.error("could not seed budget counters; refusing the request (503)")
+        raise self._unavailable()
 
     @staticmethod
     def _exceeded(kind: str, limit_inr: int, limit_tok: int) -> GatewayError:
@@ -285,14 +338,19 @@ class RequestBilling:
                 prompt = completion = cost = 0
                 hit = self.cache_hit_model is not None
                 status, model = ("settled" if hit else "released"), (self.cache_hit_model or None)
-            spawn(
-                self.manager.write_ledger(
-                    self.request_id, self.auth, model, prompt, completion, cost, status,
-                    cache_hit=self.cache_hit_model is not None,
-                )
-            )
+            spawn(self._write_then_forget(model, prompt, completion, cost, status))
         except Exception:
             logger.exception("could not settle request %s", self.request_id)
+            self.manager.forget(self.reservation)
+
+    async def _write_then_forget(self, model, prompt: int, completion: int, cost: int, status: str) -> None:
+        try:
+            await self.manager.write_ledger(
+                self.request_id, self.auth, model, prompt, completion, cost, status,
+                cache_hit=self.cache_hit_model is not None,
+            )
+        finally:  # only now is the spend visible to a counter rebuild
+            self.manager.forget(self.reservation)
 
     def finish_in_background(self) -> None:
         """For cancellation paths where awaiting is not safe."""

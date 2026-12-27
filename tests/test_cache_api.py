@@ -186,12 +186,18 @@ async def test_team_can_turn_the_cache_off(cclient):
 
 
 async def test_entries_expire_after_the_team_ttl(cclient):
+    """Driven by an injected clock instead of sleeping: a slow machine cannot make it flaky."""
+    import time
+
+    clock = {"now": time.time()}
+    cclient.app.state.cache.clock = lambda: clock["now"]
     install(cclient, Upstream("Paris."), Upstream("Paris."))
     h = await team(cclient)
-    await set_team_policy(cache_ttl_s=1)
+    await set_team_policy(cache_ttl_s=60)
     await ask(cclient, h)
+    clock["now"] += 59  # still inside the TTL
     assert (await ask(cclient, h)).headers["x-tomato-cache"] == "hit"
-    await asyncio.sleep(1.2)
+    clock["now"] += 2  # 61 s after it was stored
     assert (await ask(cclient, h)).headers["x-tomato-cache"] == "miss"
 
 

@@ -33,8 +33,8 @@ class Settings(BaseSettings):
     groq_base_url: str = "https://api.groq.com/openai/v1"
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
 
-    groq_model: str = "llama-3.3-70b-versatile"
-    gemini_model: str = "gemini-2.5-flash"
+    groq_model: str = "openai/gpt-oss-120b"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # Gateway
     default_max_tokens: int = 1024

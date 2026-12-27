@@ -3,7 +3,7 @@
 import re
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import text
 
 from app.agent import orders, refund
@@ -13,17 +13,33 @@ from app.core.errors import GatewayError
 from app.services.auth import AuthContext
 
 router = APIRouter(prefix="/v1/agents/refund")
+# The assignment's contract path. Same handler as /v1/agents/refund, so the two cannot drift apart.
+contract_router = APIRouter()
 CUSTOMER_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
 class RefundRequest(BaseModel):
+    """`ticket` (the approved architecture's name) and `message` mean the same thing; send either."""
+
     model_config = ConfigDict(extra="forbid")
     customer_id: str
-    message: str
+    message: str | None = None
+    ticket: str | None = None
     model: str = "auto"
+
+    @model_validator(mode="after")
+    def _one_text(self):
+        if self.message is not None and self.ticket is not None and self.message != self.ticket:
+            raise ValueError("send either 'message' or 'ticket', not two different texts")
+        if self.message is None:
+            self.message = self.ticket
+        if self.message is None:
+            raise ValueError("'ticket' (or 'message') is required")
+        return self
 
 
 @router.post("")
+@contract_router.post("/agent/refund")
 async def run_refund_agent(
     body: RefundRequest, request: Request, auth: AuthContext = Depends(authenticate), authorization: str = Header()
 ):

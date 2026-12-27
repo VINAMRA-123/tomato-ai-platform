@@ -13,6 +13,9 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 import pytest_asyncio
+from dotenv import load_dotenv
+
+load_dotenv()
 from sqlalchemy import text
 
 from app.core.config import get_settings

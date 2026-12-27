@@ -139,8 +139,22 @@ async def test_token_budget_stops_requests_and_is_never_exceeded(client):
 
 
 async def test_concurrent_requests_cannot_overshoot_the_budget(client):
-    slow = Slow(delay=0.3)
-    install(client, slow, Slow(delay=0.3))
+    """All 20 requests reserve BEFORE any provider answers (a gate holds the answers), so the
+    result does not depend on machine speed: settlement cannot hand budget back early."""
+    gate = asyncio.Event()
+
+    class Gated(Slow):
+        async def __call__(self, request):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                await gate.wait()
+                return Upstream.__call__(self, request)
+            finally:
+                self.in_flight -= 1
+
+    groq, gemini = Gated(), Gated()
+    install(client, groq, gemini)
     body = {"messages": USER, "max_tokens": 100}
     candidates = [m for m in build_catalog(get_settings()) if not m.hidden]
     from app.api.routes.chat import _estimate
@@ -149,12 +163,20 @@ async def test_concurrent_requests_cannot_overshoot_the_budget(client):
     fits = 4
     h = await new_team(client, budget_inr=(est_micro * fits + est_micro // 2) / 1e6)
 
-    results = await asyncio.gather(*[chat(client, h, body) for _ in range(20)])
+    tasks = [asyncio.create_task(chat(client, h, body)) for _ in range(20)]
+    try:
+        for _ in range(3000):  # up to 30 s: wait until 16 were refused and 4 are waiting on the provider
+            if sum(t.done() for t in tasks) == 20 - fits and groq.in_flight + gemini.in_flight == fits:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        gate.set()
+    results = await asyncio.gather(*tasks)
     ok = [r for r in results if r.status_code == 200]
     refused = [r for r in results if r.status_code == 429]
     assert len(ok) == fits and len(refused) == 20 - fits
     assert all(r.json()["error"]["code"] == "budget_exceeded" for r in refused)
-    assert slow.max_in_flight <= fits
+    assert groq.max_in_flight + gemini.max_in_flight <= fits
     rows = await ledger_rows()
     assert sum(r["cost_micro_inr"] for r in rows) <= est_micro * fits  # and far below the budget
     # the unused part of each reservation was handed back
@@ -243,14 +265,22 @@ async def test_unlimited_team_creates_no_counters_but_is_still_in_the_ledger(cli
     assert row["status"] == "settled" and row["total_tokens"] > 0
 
 
-async def test_budget_fails_open_when_redis_is_down(client, monkeypatch):
-    h = await new_team(client, budget_inr=0)
+async def test_limited_team_gets_503_not_a_free_pass_when_redis_is_down(client, monkeypatch):
+    """Behaviour change: this used to fail OPEN (200). A limited team must not run untracked."""
+    groq, gemini = Upstream(), Upstream()
+    install(client, groq, gemini)
+    h = await new_team(client, budget_inr=0)  # even a zero budget must not be bypassed
 
     def broken():
         raise ConnectionError("redis down")
 
     monkeypatch.setattr(budget_mod, "get_redis_client", broken)
-    assert (await chat(client, h)).status_code == 200
+    resp = await chat(client, h, {"messages": USER})
+    assert resp.status_code == 503
+    err = resp.json()["error"]
+    assert err["code"] == "budget_unavailable" and err["type"] == "api_error"
+    assert resp.headers["retry-after"] == "5"
+    assert not groq.requests and not gemini.requests  # nothing was spent
 
 
 async def test_budgets_are_per_team(client):

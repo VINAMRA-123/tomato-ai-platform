@@ -1,7 +1,5 @@
 # Tomato AI Platform: Architecture
 
-Status: approved starting point. Zero-cost, Python, 16 GB laptop friendly.
-
 ## 1. Constraints and decisions
 
 | Topic | Decision | Why |
@@ -176,7 +174,7 @@ create table team_policies (
 );
 
 create table models (
-  id text primary key,                    -- 'groq/llama-3.3-70b-versatile'
+  id text primary key,                    -- 'groq/openai/gpt-oss-120b'
   provider text not null,
   upstream_name text not null,
   price_in_inr_per_mtok numeric(12,4) not null,

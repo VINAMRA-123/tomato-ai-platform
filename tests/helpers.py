@@ -13,6 +13,24 @@ from app.providers.registry import ProviderRegistry
 USER = [{"role": "user", "content": "hello there"}]
 
 
+def groq_upstream() -> str:
+    """Upstream model name the Groq adapter sends (from Settings, so defaults may change)."""
+    return get_settings().groq_model
+
+
+def gemini_upstream() -> str:
+    return get_settings().gemini_model
+
+
+def groq_id() -> str:
+    """Catalog id of the Groq model, as the gateway reports it."""
+    return f"groq/{groq_upstream()}"
+
+
+def gemini_id() -> str:
+    return f"gemini/{gemini_upstream()}"
+
+
 # --------------------------------------------------------------- fake upstreams
 def completion_body(text="ok", model="m"):
     return {

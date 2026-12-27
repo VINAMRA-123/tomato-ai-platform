@@ -10,6 +10,7 @@ tools per turn), customer text is only ever a user message, and tool results are
 """
 
 import json
+import uuid
 
 import httpx
 
@@ -55,7 +56,26 @@ def _outcomes(steps: list[dict]) -> list[dict]:
     ]
 
 
+def _decision(result: dict) -> str:
+    """One word for what the run ended with (from what the TOOLS did, never from the model's prose)."""
+    if result["status"] != "completed":
+        return result["status"]  # "error" or "incomplete"
+    kinds = {o["status"] for o in result["outcomes"]}
+    return "refund_issued" if "issued" in kinds else "escalated" if "escalated" in kinds else "no_refund"
+
+
 async def run(app, auth_header: str, team_id: str, customer_id: str, message: str, model: str = "auto") -> dict:
+    """Run the agent. The result keeps the original fields and adds the contract fields
+    (decision, summary, tool_calls, session_id) so /agent/refund and /v1/agents/refund agree."""
+    result = await _run(app, auth_header, team_id, customer_id, message, model)
+    result["decision"] = _decision(result)
+    result["summary"] = result.get("answer")
+    result["tool_calls"] = result["steps"]
+    return result
+
+
+async def _run(app, auth_header: str, team_id: str, customer_id: str, message: str, model: str = "auto") -> dict:
+    session_id = uuid.uuid4().hex
     await orders.seed_demo_orders(team_id)
     messages = [{"role": "system", "content": _system_prompt(customer_id)}, {"role": "user", "content": message}]
     steps: list[dict] = []
@@ -66,7 +86,7 @@ async def run(app, auth_header: str, team_id: str, customer_id: str, message: st
             resp = await client.post(
                 "/v1/chat/completions",
                 json={"model": model, "messages": messages, "tools": orders.TOOLS, "temperature": 0, "max_tokens": 400},
-                headers={"Authorization": auth_header},
+                headers={"Authorization": auth_header, "X-Tomato-Session": session_id},
             )
             if resp.status_code != 200:
                 if not steps:
@@ -74,13 +94,13 @@ async def run(app, auth_header: str, team_id: str, customer_id: str, message: st
                 # Tools already ran (a refund may exist): report what happened instead of hiding it behind an error.
                 err = resp.json().get("error", {})
                 return {"status": "error", "answer": None, "error": err.get("code", "upstream_error"), "steps": steps,
-                        "outcomes": _outcomes(steps), "gateway_requests": request_ids}
+                        "outcomes": _outcomes(steps), "gateway_requests": request_ids, "session_id": session_id}
             request_ids.append(resp.headers.get("x-request-id", ""))
             reply = resp.json()["choices"][0]["message"]
             calls = reply.get("tool_calls") or []
             if not calls:
                 return {"status": "completed", "answer": reply.get("content") or "", "steps": steps,
-                        "outcomes": _outcomes(steps), "gateway_requests": request_ids}
+                        "outcomes": _outcomes(steps), "gateway_requests": request_ids, "session_id": session_id}
 
             messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls})
             for i, call in enumerate(calls):
@@ -98,4 +118,4 @@ async def run(app, auth_header: str, team_id: str, customer_id: str, message: st
                 messages.append({"role": "tool", "tool_call_id": call.get("id", f"call_{i}"), "content": json.dumps(result)})
 
     return {"status": "incomplete", "answer": "I could not finish this request automatically. A human agent should take over.",
-            "steps": steps, "outcomes": _outcomes(steps), "gateway_requests": request_ids}
+            "steps": steps, "outcomes": _outcomes(steps), "gateway_requests": request_ids, "session_id": session_id}

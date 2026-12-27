@@ -13,7 +13,7 @@ from app.core.config import Settings
 
 @dataclass(frozen=True)
 class ModelInfo:
-    id: str  # public name, e.g. "groq/llama-3.3-70b-versatile"
+    id: str  # public name, e.g. "groq/openai/gpt-oss-120b"
     provider: str
     upstream_name: str
     price_in_inr_per_mtok: float

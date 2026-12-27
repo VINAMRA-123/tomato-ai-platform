@@ -65,6 +65,7 @@ async def demo_setup(auth: AuthContext = Depends(authenticate)):
     return JSONResponse({"name": "ticket-triage", "created": True, "versions": [1, 2], "active_version": 1}, status_code=201)
 
 
+
 @router.post("/run")
 async def start_run(
     body: RunRequest,
@@ -75,62 +76,117 @@ async def start_run(
 ):
     if not (1 <= len(body.versions) <= MAX_VERSIONS) or len(set(body.versions)) != len(body.versions):
         raise _bad("invalid_eval", f"Give 1-{MAX_VERSIONS} distinct prompt versions.")
+
     if not (1 <= len(body.models) <= MAX_MODELS) or len(set(body.models)) != len(body.models):
         raise _bad("invalid_eval", f"Give 1-{MAX_MODELS} distinct models.")
-    providers = {}
-    for name in body.models:
-        model = resolve_model(registry.catalog, name)
-        if model is None or model.provider not in registry.providers:
-            # An unknown name would silently route by policy and make every column the same model.
-            raise _bad("unknown_model", f"'{name}' is not a model this gateway can serve; evals need explicit models.")
-        providers[name] = model.provider
 
-    template_vars = set()
-    for v in body.versions:
-        pv = await prompt_registry.get_version(auth.team_id, body.prompt, v)
-        template_vars |= set(pv.variables)
-    if template_vars - {body.input_variable}:
-        raise _bad("invalid_eval", f"Prompt variables {sorted(template_vars - {body.input_variable})} are not supplied; evals fill only '{body.input_variable}'.")
-
+    # Validate dataset before model names.
     if body.items is not None:
-        items = [Item(f"item-{i + 1}", it.input, it.expected.strip().lower()) for i, it in enumerate(body.items)]
+        items = [
+            Item(f"item-{i + 1}", it.input, it.expected.strip().lower())
+            for i, it in enumerate(body.items)
+        ]
         labels = sorted({it.expected for it in items})
     elif body.dataset in DATASETS:
         items = DATASETS[body.dataset]()
         labels = list(LABELS)
     else:
-        raise _bad("unknown_dataset", f"Unknown dataset '{body.dataset}'. Available: {sorted(DATASETS)}.")
+        raise _bad(
+            "unknown_dataset",
+            f"Unknown dataset '{body.dataset}'. Available: {sorted(DATASETS)}."
+        )
+
     if body.limit is not None:
         if body.limit < 1:
             raise _bad("invalid_eval", "limit must be at least 1.")
-        items = items[: body.limit]
+        items = items[:body.limit]
+
     if not items or len(items) > MAX_ITEMS:
         raise _bad("invalid_eval", f"An eval needs 1-{MAX_ITEMS} items.")
+
     if not (1 <= body.max_tokens <= 500):
         raise _bad("invalid_eval", "max_tokens must be 1-500.")
 
+    # Validate prompt and versions.
+    template_vars = set()
+    for v in body.versions:
+        pv = await prompt_registry.get_version(auth.team_id, body.prompt, v)
+        template_vars |= set(pv.variables)
+
+    if template_vars - {body.input_variable}:
+        raise _bad(
+            "invalid_eval",
+            f"Prompt variables {sorted(template_vars - {body.input_variable})} "
+            f"are not supplied; evals fill only '{body.input_variable}'."
+        )
+
+    # Validate model names exactly once.
+    providers = {}
+    for name in body.models:
+        model = resolve_model(registry.catalog, name)
+        if model is None or model.provider not in registry.providers:
+            raise _bad(
+                "unknown_model",
+                f"'{name}' is not a model this gateway can serve; evals need explicit models."
+            )
+        providers[name] = model.provider
+
     total = len(items) * len(body.versions) * len(body.models)
+
     cfg = {
-        "prompt": body.prompt, "versions": body.versions, "models": body.models, "providers": providers,
-        "input_variable": body.input_variable, "labels": labels, "max_tokens": body.max_tokens,
-        "dataset": "inline" if body.items is not None else body.dataset, "items": len(items),
+        "prompt": body.prompt,
+        "versions": body.versions,
+        "models": body.models,
+        "providers": providers,
+        "input_variable": body.input_variable,
+        "labels": labels,
+        "max_tokens": body.max_tokens,
+        "dataset": "inline" if body.items is not None else body.dataset,
+        "items": len(items),
     }
+
     async with get_database_engine().begin() as conn:
         # One run per team at a time: a run is dozens of billed calls.
-        running = (await conn.execute(text("select 1 from eval_runs where team_id = cast(:t as uuid) and status = 'running'"), {"t": auth.team_id})).first()
+        running = (
+            await conn.execute(
+                text(
+                    "select 1 from eval_runs "
+                    "where team_id = cast(:t as uuid) and status = 'running'"
+                ),
+                {"t": auth.team_id},
+            )
+        ).first()
+
         if running:
-            raise GatewayError(409, "eval_already_running", "This team already has an eval running. Wait for it to finish.")
+            raise GatewayError(
+                409,
+                "eval_already_running",
+                "This team already has an eval running. Wait for it to finish."
+            )
+
         run_id = (
             await conn.execute(
                 text(
-                    "insert into eval_runs (team_id, prompt_name, status, config, progress) values "
-                    "(cast(:t as uuid), :p, 'running', cast(:c as jsonb), cast(:g as jsonb)) returning id::text"
+                    "insert into eval_runs "
+                    "(team_id, prompt_name, status, config, progress) values "
+                    "(cast(:t as uuid), :p, 'running', cast(:c as jsonb), "
+                    "cast(:g as jsonb)) returning id::text"
                 ),
-                {"t": auth.team_id, "p": body.prompt, "c": json.dumps(cfg), "g": json.dumps({"done": 0, "total": total})},
+                {
+                    "t": auth.team_id,
+                    "p": body.prompt,
+                    "c": json.dumps(cfg),
+                    "g": json.dumps({"done": 0, "total": total}),
+                },
             )
         ).scalar_one()
+
     runner.start(run_id, request.app, authorization, cfg, items)
-    return JSONResponse({"id": run_id, "status": "running", "total_calls": total}, status_code=202)
+
+    return JSONResponse(
+        {"id": run_id, "status": "running", "total_calls": total},
+        status_code=202,
+    )
 
 
 def _row(r, full: bool) -> dict:

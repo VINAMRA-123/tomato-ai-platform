@@ -10,7 +10,7 @@ from app.providers.base import ProviderUnavailable
 from app.services.completion import _backoff_seconds
 from app.services.teams import create_team_with_key
 from tests.conftest import running_app
-from tests.helpers import USER, Upstream, completion_body, install
+from tests.helpers import USER, Upstream, completion_body, gemini_id, groq_id, install
 
 CHAT = {"model": "auto", "messages": USER}
 
@@ -125,7 +125,7 @@ async def test_breaker_opens_skips_the_provider_then_recovers_via_probe(monkeypa
         assert (await breakers(c))["providers"]["groq"]["state"] == "open"
 
         # While open, groq is not even contacted - even when explicitly pinned.
-        resp = await post(c, key, {**CHAT, "model": "groq/openai/gpt-oss-120b"})
+        resp = await post(c, key, {**CHAT, "model": groq_id()})
         assert resp.headers["x-tomato-provider"] == "gemini" and len(groq.requests) == 3
 
         # After the cooldown one probe goes through; groq has recovered, so it closes.
@@ -200,7 +200,7 @@ async def test_latency_is_measured_and_exposed(client, api_key):
     await post(client, api_key)
     await background.drain()
     measured = (await breakers(client))["latency_ewma_ms"]
-    assert set(measured) == {"groq/openai/gpt-oss-120b"} and measured["groq/openai/gpt-oss-120b"] >= 0
+    assert set(measured) == {groq_id()} and measured[groq_id()] >= 0
 
 
 async def test_fastest_policy_prefers_measured_latency_over_hints(client, api_key):
@@ -210,8 +210,8 @@ async def test_fastest_policy_prefers_measured_latency_over_hints(client, api_ke
     assert resp.headers["x-tomato-provider"] == "groq"  # no data yet: static hint says groq
 
     latency = client.app.state.resilience.latency
-    await latency.record("groq/openai/gpt-oss-120b", 900)
-    await latency.record("gemini/gemini-3.5-flash-lite", 120)
+    await latency.record(groq_id(), 900)
+    await latency.record(gemini_id(), 120)
     resp = await post(client, api_key, **{"X-Tomato-Policy": "fastest"})
     assert resp.headers["x-tomato-provider"] == "gemini"
 

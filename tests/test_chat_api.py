@@ -5,7 +5,7 @@ import pytest
 
 from app.services.teams import create_team_with_key
 from tests.conftest import parse_sse, running_app
-from tests.helpers import USER, Upstream, install
+from tests.helpers import USER, Upstream, gemini_id, groq_id, groq_upstream, install
 
 
 # ------------------------------------------------------------------- mock basics
@@ -94,7 +94,7 @@ async def test_best_quality_policy_routes_to_gemini(client):
         "/v1/chat/completions", json={"model": "auto", "messages": USER}, headers={"Authorization": f"Bearer {key}"}
     )
     assert resp.json()["choices"][0]["message"]["content"] == "from gemini"
-    assert resp.json()["model"] == "gemini/gemini-3.5-flash-lite"
+    assert resp.json()["model"] == gemini_id()
 
 
 async def test_request_is_forwarded_upstream_correctly(client, auth):
@@ -106,7 +106,7 @@ async def test_request_is_forwarded_upstream_correctly(client, auth):
         headers=auth,
     )
     sent = groq.requests[0]
-    assert sent["model"] == "openai/gpt-oss-120b"  # upstream name, not "auto"
+    assert sent["model"] == groq_upstream()  # upstream name, not "auto"
     assert sent["max_tokens"] == 1024 and sent["tools"] == TOOLS and sent["temperature"] == 0.2
     assert sent["top_p"] == 0.9  # unknown OpenAI params pass through
     assert "tomato" not in sent and sent["stream"] is False
@@ -121,7 +121,7 @@ async def test_streaming_through_real_adapter(client, auth):
     chunks = parse_sse(resp.text)[:-1]
     assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]) == "streamed text"
     assert groq.requests[0]["stream"] is True and groq.requests[0]["stream_options"] == {"include_usage": True}
-    assert chunks[0]["model"] == "groq/openai/gpt-oss-120b"
+    assert chunks[0]["model"] == groq_id()
 
 
 async def test_gemini_tool_stream_is_openai_compatible_for_clients(client):
@@ -270,4 +270,4 @@ async def test_invalid_requests_get_openai_style_400(client, auth, body):
 
 async def test_models_endpoint_hides_mock(client, auth):
     data = (await client.get("/v1/models", headers=auth)).json()["data"]
-    assert [m["id"] for m in data] == ["groq/openai/gpt-oss-120b", "gemini/gemini-3.5-flash-lite"]
+    assert [m["id"] for m in data] == [groq_id(), gemini_id()]

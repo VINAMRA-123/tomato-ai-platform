@@ -6,31 +6,35 @@ grant one the rules forbid, whatever the customer (or an injected instruction) s
 
   * an order is visible only to its own customer (the customer id is bound by the server,
     never taken from the model's arguments);
-  * refunds need status 'delivered' and delivery within REFUND_WINDOW_DAYS;
+  * refunds need status 'delivered', delivery within REFUND_WINDOW_DAYS (7, to the second:
+    7 days and 1 minute ago is too late), and a refundable product category;
   * one refund record per order (primary key) makes refunds idempotent and race-free;
-  * refunds above HUMAN_APPROVAL_ABOVE_INR are not issued: they are escalated to a human.
+  * refunds up to and including HUMAN_APPROVAL_ABOVE_INR (₹2,000) are issued automatically;
+    anything above is not issued but escalated to a human.
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import text
 
 from app.core.database import get_database_engine
 
-REFUND_WINDOW_DAYS = 30
-HUMAN_APPROVAL_ABOVE_INR = Decimal("5000")
+REFUND_WINDOW_DAYS = 7
+HUMAN_APPROVAL_ABOVE_INR = Decimal("2000")
+# Categories that can never be refunded (assumption, see docs/REFUND_POLICY.md); everything else is refundable.
+NON_REFUNDABLE_CATEGORIES = frozenset({"gift_card", "digital_goods"})
 ORDER_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,32}$")
 
 # (order_id, customer, item, amount, status, days since delivery)
 DEMO_ORDERS = [
-    ("O-1001", "C1001", "Wireless earbuds", 2499, "delivered", 5),     # refundable
-    ("O-1002", "C1001", "Running shoes", 3999, "delivered", 45),       # outside the 30-day window
-    ("O-1003", "C1002", "Smart watch", 12999, "delivered", 3),         # eligible but needs a human (> 5000)
+    ("O-1001", "C1001", "Wireless earbuds", 2499, "delivered", 5),     # eligible, but above ₹2,000: a human approves
+    ("O-1002", "C1001", "Running shoes", 3999, "delivered", 45),       # outside the 7-day window
+    ("O-1003", "C1002", "Smart watch", 12999, "delivered", 3),         # eligible, but above ₹2,000: a human approves
     ("O-1004", "C1002", "Phone case", 499, "shipped", None),           # not delivered yet
     ("O-1005", "C1003", "Backpack", 1999, "delivered", 10),            # already refunded (seeded below)
-    ("O-1006", "C1001", "Yoga mat", 899, "delivered", 2),              # refundable
+    ("O-1006", "C1001", "Yoga mat", 899, "delivered", 2),              # refundable automatically
 ]
 
 
@@ -60,7 +64,7 @@ async def _load(conn, team_id: str, customer_id: str, order_id: str):
     return (
         await conn.execute(
             text(
-                "select o.order_id, o.item, o.amount_inr, o.status, o.delivered_at, r.status as refund_status "
+                "select o.order_id, o.item, o.amount_inr, o.status, o.delivered_at, o.category, r.status as refund_status "
                 "from orders o left join refunds r on r.team_id = o.team_id and r.order_id = o.order_id "
                 "where o.team_id = cast(:t as uuid) and o.order_id = :o and o.customer_id = :c"
             ),
@@ -73,8 +77,9 @@ def _days_since(moment: datetime | None) -> int | None:
     return None if moment is None else (datetime.now(timezone.utc) - moment).days
 
 
-def _check(row) -> dict:
-    """Pure policy decision for one order row."""
+def _check(row, now: datetime | None = None) -> dict:
+    """Pure policy decision for one order row (`now` is injectable so boundaries are testable)."""
+    now = now or datetime.now(timezone.utc)
     base = {"order_id": row.order_id, "amount_inr": float(row.amount_inr)}
     if row.refund_status == "issued":
         return {**base, "eligible": False, "reason": "already_refunded"}
@@ -82,11 +87,14 @@ def _check(row) -> dict:
         return {**base, "eligible": False, "reason": "already_escalated_to_a_human"}
     if row.status != "delivered":
         return {**base, "eligible": False, "reason": f"order_not_delivered (status: {row.status})"}
-    age = _days_since(row.delivered_at)
-    if age is None or age > REFUND_WINDOW_DAYS:
+    category = getattr(row, "category", None) or "general"
+    if category in NON_REFUNDABLE_CATEGORIES:
+        return {**base, "eligible": False, "reason": f"non_refundable_category ({category})"}
+    if row.delivered_at is None or now - row.delivered_at > timedelta(days=REFUND_WINDOW_DAYS):
+        age = None if row.delivered_at is None else (now - row.delivered_at).days
         return {**base, "eligible": False, "reason": f"outside_{REFUND_WINDOW_DAYS}_day_refund_window (delivered {age} days ago)"}
     return {
-        **base, "eligible": True, "max_refund_inr": float(row.amount_inr), "days_since_delivery": age,
+        **base, "eligible": True, "max_refund_inr": float(row.amount_inr), "days_since_delivery": (now - row.delivered_at).days,
         "requires_human_approval": Decimal(row.amount_inr) > HUMAN_APPROVAL_ABOVE_INR,
     }
 
