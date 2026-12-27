@@ -85,6 +85,19 @@ app = FastAPI(
 )
 
 register_error_handlers(app)
+
+
+@app.get("/", include_in_schema=False)
+async def homepage():
+    return {
+        "name": "Tomato AI Platform",
+        "description": "An OpenAI-compatible LLM gateway for reliable AI applications.",
+        "documentation": "/docs",
+        "health": "/health",
+        "readiness": "/health/ready",
+        "models": "/v1/models",
+    }
+
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(models_router)
