@@ -25,7 +25,6 @@ redis
 # PostgreSQL
 asyncpg
 sqlalchemy[asyncio]
-alembic
 
 # Testing
 pytest

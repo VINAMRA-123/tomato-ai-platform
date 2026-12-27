@@ -3,9 +3,10 @@
 **An OpenAI-compatible LLM gateway that teams ship on.** One endpoint, many providers, per-team keys,
 budgets, guardrails, a semantic cache, traces and a prompt registry, running on a ₹0 hosting stack.
 
-- Live URL: `<fill in after deploy>`  (dashboard at `/dashboard`)
+- Live URL: https://tomato-ai-platform-jkaw.onrender.com  (dashboard at `/dashboard`; the free host sleeps when idle, so the first request after a pause can take about a minute)
 - Stack: Python 3.12, FastAPI, httpx, Postgres (Neon), Redis-compatible store (Render Key Value)
-- Providers: Groq (Llama 3.3 70B) and Gemini (2.5 Flash) through their OpenAI-compatible APIs, plus a hidden `mock` provider for tests and load tests
+- Providers: Groq and Gemini through their OpenAI-compatible APIs (model names set by `GROQ_MODEL` / `GEMINI_MODEL`), plus a hidden `mock` provider for tests and load tests
+- Design: see [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ## What it does
 
@@ -104,7 +105,7 @@ Expected on Render free (not measured): this service gets about 0.1 CPU and 512 
 CPU-bound work will be several times slower and overhead under 50 concurrent streams will be worse than the sandbox
 numbers. Treat the sandbox figures as a best case.
 
-Tests: 358 pass (`python -m pytest -q`) against real Postgres and Redis with a scripted mock provider and mutation checks on
+Tests: 404 tests (`python -m pytest -q`) against real Postgres and Redis with a scripted mock provider and mutation checks on
 the budget, cache, guardrail, prompt and agent logic. Real Groq/Gemini behaviour is covered by `python -m scripts.smoke_live`
 (needs real keys), not by the test suite.
 
@@ -144,7 +145,7 @@ deployment, teams made through it get a default of 30 RPM and ₹10, and explici
 
 - One process, one region. Rate, budget and breaker state is in Redis so replicas are possible, but the semantic-cache index is per process, and none of this is tested beyond one instance.
 - Free Render Key Value is in-memory: a restart loses rate windows, the trace backlog and the hot cache index. Budgets rebuild from the Postgres ledger.
-- The free web service sleeps after 15 min idle; an external pinger on `/health` keeps it warm. A cold start takes about a minute.
+- The free web service may sleep after 15 min idle; an external pinger on `/health` can keep it warm. A cold start takes about a minute.
 - Catalog prices are list prices written from memory and converted at a fixed `USD_INR`; verify before relying on spend numbers.
 - The semantic-cache similarity thresholds were tuned against a hash embedder in tests, not the real model.
-- Not built: shadow traffic, A/B routing, MCP server, a separate admin UI (the dashboard is read-only).
+- Not built: shadow traffic, A/B routing, MCP server, a separate admin UI (the dashboard is read-only), Docker.
