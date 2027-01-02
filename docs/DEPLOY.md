@@ -33,7 +33,7 @@ curl -s $BASE/v1/chat/completions -H "authorization: Bearer $KEY" -H 'content-ty
 curl -s $BASE/api/eval/providers
 ```
 
-## Keeping it awake until 31 Jan (important)
+## Keeping it awake
 
 A free web service sleeps after 15 minutes without traffic and needs about a minute to wake.
 An evaluator's first request would hit that cold start. Fix: an external pinger.
